@@ -1,5 +1,5 @@
-// 協同組合コラボジャパン 議事録AI PWA Service Worker (v21 - Async Job Polling, Raw Binary Upload & Queue Auto-Reconcile)
-const CACHE_NAME = 'collabo-minutes-pwa-v21';
+// 協同組合コラボジャパン 議事録AI PWA Service Worker (v22 - Tunnel PIN Auth, Async Job Polling & Raw Binary Upload)
+const CACHE_NAME = 'collabo-minutes-pwa-v22';
 const ASSETS = [
   './mobile.html',
   './mobile_manual.html',
