@@ -65,7 +65,7 @@
         </div>
         <div class="truncate flex items-center gap-1.5">
           <h1 class="text-xs font-bold text-white leading-tight truncate">議事録AI</h1>
-          <span class="text-[9px] px-1 py-0.2 bg-indigo-950 text-indigo-300 rounded border border-indigo-700/50 font-mono shrink-0">v21</span>
+          <span class="text-[9px] px-1 py-0.2 bg-indigo-950 text-indigo-300 rounded border border-indigo-700/50 font-mono shrink-0">v22</span>
         </div>
       </div>
 
@@ -81,6 +81,11 @@
         <button type="button" onclick="openManualModal()" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-950 text-indigo-300 border border-indigo-700/60 flex items-center gap-1 hover:bg-indigo-900 transition shadow-sm cursor-pointer whitespace-nowrap shrink-0">
           <span>📖</span>
           <span class="whitespace-nowrap">使い方</span>
+        </button>
+
+        <!-- 暗証番号ロック / 再入力ボタン -->
+        <button type="button" id="mobile-lock-btn" onclick="openPinModal(true)" class="hidden w-5 h-5 rounded-full bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 flex items-center justify-center transition shadow-sm cursor-pointer shrink-0" title="暗証番号ロック / 再入力">
+          <span class="text-[10px] leading-none">🔒</span>
         </button>
 
         <!-- 強制更新リロードボタン -->
@@ -350,7 +355,7 @@
     // PWA Service Worker 登録 & 新バージョン即時検知・自動アクティベート
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js?v=21').then(reg => {
+        navigator.serviceWorker.register('./sw.js?v=22').then(reg => {
           reg.update(); // 起動時に即座に最新版があるかチェック
           reg.onupdatefound = () => {
             const installingWorker = reg.installing;
@@ -580,6 +585,139 @@
     let activeQueueRecordId = null;
     let currentApiBase = localStorage.getItem('collabo_api_base') || '';
     let lastEndpointFetchAt = 0;
+    let mobilePinRequired = false;
+
+    function getMobilePin() {
+      try {
+        return (localStorage.getItem('collabo_mobile_pin') || '').trim();
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function setMobilePin(pin) {
+      try {
+        if (pin) {
+          localStorage.setItem('collabo_mobile_pin', String(pin).trim());
+        } else {
+          localStorage.removeItem('collabo_mobile_pin');
+        }
+      } catch (e) {}
+    }
+
+    function getAuthHeaders(extra = {}) {
+      const headers = Object.assign({}, extra || {});
+      const pin = getMobilePin();
+      if (pin) {
+        headers['X-Mobile-Pin'] = pin;
+      }
+      return headers;
+    }
+
+    function getDocxDownloadUrl(id) {
+      const pin = getMobilePin();
+      const base = `/api/minutes/download_docx?id=${encodeURIComponent(id)}`;
+      return getApiUrl(pin ? `${base}&pin=${encodeURIComponent(pin)}` : base);
+    }
+
+    function updateLockButtonVisibility() {
+      const btn = document.getElementById('mobile-lock-btn');
+      if (!btn) return;
+      if (mobilePinRequired || isStaticCloudHost() || !!getMobilePin()) {
+        btn.classList.remove('hidden');
+      } else {
+        btn.classList.add('hidden');
+      }
+    }
+
+    function openPinModal(clearExisting = false, errMsg = '') {
+      const modal = document.getElementById('mobile-pin-modal');
+      const input = document.getElementById('mobile-pin-input');
+      const errEl = document.getElementById('mobile-pin-error');
+      const alreadyOpen = modal && !modal.classList.contains('hidden');
+      if (clearExisting) {
+        setMobilePin('');
+        if (input) input.value = '';
+      } else if (input && !alreadyOpen) {
+        input.value = getMobilePin();
+      }
+      if (errEl && (!alreadyOpen || clearExisting || errMsg)) {
+        if (errMsg) {
+          errEl.textContent = errMsg;
+          errEl.classList.remove('hidden');
+        } else {
+          errEl.classList.add('hidden');
+        }
+      }
+      if (modal && !alreadyOpen) {
+        modal.classList.remove('hidden');
+        setTimeout(() => { if (input) input.focus(); }, 100);
+      }
+      updateLockButtonVisibility();
+    }
+
+    function closePinModal() {
+      const modal = document.getElementById('mobile-pin-modal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    async function submitMobilePin(ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      const input = document.getElementById('mobile-pin-input');
+      const errEl = document.getElementById('mobile-pin-error');
+      const btn = document.getElementById('mobile-pin-submit-btn');
+      const pin = (input ? input.value : '').trim();
+      if (!/^\d{6}$/.test(pin)) {
+        if (errEl) {
+          errEl.textContent = '6桁の数字を入力してください';
+          errEl.classList.remove('hidden');
+        }
+        return false;
+      }
+      if (btn) btn.disabled = true;
+      if (errEl) errEl.classList.add('hidden');
+      try {
+        const res = await fetch(getApiUrl('/api/minutes/auth'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Mobile-Pin': pin },
+          body: JSON.stringify({ pin })
+        });
+        const d = await res.json().catch(() => ({}));
+        if (res.ok && d && d.success && d.authenticated) {
+          setMobilePin(pin);
+          closePinModal();
+          updateLockButtonVisibility();
+          showToast('暗証番号を確認しました', 'success');
+          await loadMobileCompanies();
+          await loadMobileArchive();
+        } else {
+          setMobilePin('');
+          if (errEl) {
+            errEl.textContent = (d && d.error) || '暗証番号が正しくありません';
+            errEl.classList.remove('hidden');
+          }
+        }
+      } catch (e) {
+        if (errEl) {
+          errEl.textContent = 'PCサーバーに接続できませんでした。電波や接続状態を確認してください。';
+          errEl.classList.remove('hidden');
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+      return false;
+    }
+
+    async function apiFetch(path, options = {}) {
+      const opts = Object.assign({}, options || {});
+      opts.headers = getAuthHeaders(opts.headers);
+      const res = await fetch(getApiUrl(path), opts);
+      if (res.status === 401) {
+        mobilePinRequired = true;
+        openPinModal(false, '暗証番号の入力が必要です');
+      }
+      return res;
+    }
 
     function isStaticCloudHost() {
       return window.location.hostname.endsWith('github.io');
@@ -709,12 +847,25 @@
           try {
             const res = await fetch(url, {
               cache: 'no-store',
+              headers: getAuthHeaders(),
               signal: ctrl.signal
             });
             clearTimeout(timeout);
             if (res.ok) {
               const data = await res.json();
               if (data && data.success === true && !data.offline) {
+                if (data.auth_required) {
+                  mobilePinRequired = true;
+                  updateLockButtonVisibility();
+                  if (!data.authenticated) {
+                    openPinModal(false, getMobilePin() ? '暗証番号が変更されたか正しくありません' : '');
+                  } else {
+                    closePinModal();
+                  }
+                } else {
+                  mobilePinRequired = false;
+                  updateLockButtonVisibility();
+                }
                 return true;
               }
             }
@@ -984,7 +1135,7 @@
 
       // サーバーがオンラインなら最新企業マスターを取得してキャッシュ更新（0件の時は既存キャッシュを保護）
       try {
-        const res = await fetch(getApiUrl('/api/minutes/companies'));
+        const res = await apiFetch('/api/minutes/companies');
         const d = await res.json();
         if (d.success && Array.isArray(d.companies) && d.companies.length > 0) {
           let html = '<option value="">＋ 企業を追加...</option>';
@@ -1491,7 +1642,7 @@
         }));
 
         // 1. 生バイナリ直接送信（Base64膨張ゼロ・即座に job_id 返却）
-        const res = await fetch(getApiUrl('/api/minutes/generate_raw'), {
+        const res = await apiFetch('/api/minutes/generate_raw', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/octet-stream',
@@ -1509,7 +1660,7 @@
           for (let attempt = 0; attempt < 300; attempt++) {
             await new Promise(r => setTimeout(r, 3000));
             try {
-              const stRes = await fetch(getApiUrl(`/api/minutes/job_status?job_id=${encodeURIComponent(jobId)}&t=${Date.now()}`));
+              const stRes = await apiFetch(`/api/minutes/job_status?job_id=${encodeURIComponent(jobId)}&t=${Date.now()}`);
               const st = await stRes.json();
               consecutiveNetErr = 0;
               if (st.status === 'completed' && st.result) {
@@ -1728,7 +1879,7 @@
       const attendees = document.getElementById('m-attendees').value.trim();
 
       try {
-        const res = await fetch(getApiUrl('/api/minutes/save'), {
+        const res = await apiFetch('/api/minutes/save', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1760,7 +1911,7 @@
 
     function downloadMobileDocx() {
       if (!mMinutesId) return;
-      window.location.href = getApiUrl(`/api/minutes/download_docx?id=${encodeURIComponent(mMinutesId)}`);
+      window.location.href = getDocxDownloadUrl(mMinutesId);
     }
 
     // 完了済みキュー自動クリーンアップ（PC側アーカイブに生成済みなら保留キューから自動消去）
@@ -1820,7 +1971,7 @@
     // アーカイブ履歴
     async function loadMobileArchive() {
       try {
-        const res = await fetch(getApiUrl('/api/minutes/list'));
+        const res = await apiFetch('/api/minutes/list');
         const d = await res.json();
         if (d.success && Array.isArray(d.minutes)) {
           mArchiveRecords = d.minutes;
@@ -1865,7 +2016,7 @@
             <button type="button" onclick="loadToEditor('${r.id}', this)" class="px-2 py-0.5 bg-indigo-950 text-indigo-300 rounded text-[11px] font-semibold border border-indigo-700/60 flex items-center gap-1 active:scale-95 transition">
               <span>✏️</span> 開く
             </button>
-            <button type="button" onclick="window.location.href=getApiUrl('/api/minutes/download_docx?id=${encodeURIComponent(r.id)}')" class="px-2 py-0.5 bg-slate-800 text-slate-300 rounded text-[11px] active:scale-95 transition flex items-center gap-1">
+            <button type="button" onclick="window.location.href=getDocxDownloadUrl('${encodeURIComponent(r.id)}')" class="px-2 py-0.5 bg-slate-800 text-slate-300 rounded text-[11px] active:scale-95 transition flex items-center gap-1">
               <span>📄</span> Word
             </button>
           </div>
@@ -1876,7 +2027,7 @@
     async function loadToEditor(id, btn) {
       if (btn) btn.innerHTML = '<span>⏳</span> 読込中...';
       try {
-        const res = await fetch(getApiUrl(`/api/minutes/detail?id=${encodeURIComponent(id)}`));
+        const res = await apiFetch(`/api/minutes/detail?id=${encodeURIComponent(id)}`);
         const d = await res.json();
         if (d.success && d.record) {
           const rec = d.record;
@@ -1920,7 +2071,7 @@
       }
 
       try {
-        const res = await fetch(getApiUrl('/api/minutes/delete'), {
+        const res = await apiFetch('/api/minutes/delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id })
@@ -2631,6 +2782,28 @@
         </button>
       </div>
     </div>
+  </div>
+
+  <!-- 暗証番号入力モーダル（外部アクセス保護用） -->
+  <div id="mobile-pin-modal" class="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-5 hidden">
+    <form onsubmit="return submitMobilePin(event)" class="w-full max-w-xs bg-slate-900 border border-indigo-700/60 rounded-2xl p-6 shadow-2xl space-y-4">
+      <div class="text-center space-y-1.5">
+        <div class="w-12 h-12 mx-auto rounded-2xl bg-indigo-950 border border-indigo-700/60 flex items-center justify-center text-2xl">
+          🔒
+        </div>
+        <h2 class="text-base font-bold text-white">暗証番号を入力</h2>
+        <p class="text-[11px] text-slate-400 leading-relaxed">
+          議事録データ保護のため、PCのDXコントロールセンターに表示されている6桁の暗証番号を入力してください。
+        </p>
+      </div>
+      <div>
+        <input id="mobile-pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" placeholder="6桁の数字" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-center text-xl tracking-[0.4em] font-mono text-white placeholder-slate-600 focus:outline-none focus:border-indigo-500">
+        <p id="mobile-pin-error" class="hidden mt-2 text-center text-[11px] font-semibold text-rose-400"></p>
+      </div>
+      <button id="mobile-pin-submit-btn" type="submit" class="w-full py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-indigo-950/70 transition cursor-pointer">
+        認証して開く
+      </button>
+    </form>
   </div>
 
 </body>
